@@ -1,0 +1,6 @@
+yfinance>=1.9
+pandas>=3.0
+dash>=4.5
+plotly>=7.3
+matplotlib
+ipykernel

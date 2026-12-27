@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock Market Tracker</title>
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--muted:#666;--grid:#e7e7e7;--axis:#c2c2c2;--line:#257de0;--up:#006c10;--down:#c52b2c;--upbar:#2f9e44;--downbar:#dc3c3d;--stripe:#f5f7f5;--sel:#e6f0fc}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--muted:#a3a3a3;--grid:#303030;--axis:#474747;--line:#338ced;--up:#53c556;--down:#f07a7a;--stripe:#202220;--sel:#1b2e45}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1160px;margin:auto;padding:28px 20px 40px}
+h1{font-size:26px;margin:0}h2{font-size:16px;margin:0 0 10px}
+.muted{color:var(--muted)}header p{margin:4px 0 0}
+.filters{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin:20px 0}
+.seg{display:inline-flex;border:1px solid var(--axis);border-radius:8px;overflow:hidden}
+button,select{font:inherit;color:inherit;background:var(--card)}
+.seg button{border:0;padding:7px 14px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--axis)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--card)}
+select{padding:7px 10px;border:1px solid var(--axis);border-radius:8px;margin-left:8px;max-width:100%}
+:focus-visible{outline:2px solid var(--line);outline-offset:-2px}
+.card{background:var(--card);border:1px solid var(--grid);border-radius:10px;padding:18px;min-width:0}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:14px}
+.tiles b{display:block;font-size:25px;font-weight:600}
+.charts{display:grid;grid-template-columns:3fr 2fr;gap:14px;margin-bottom:14px}
+.plot{position:relative}.plot svg{display:block;width:100%}
+.plot text{fill:var(--muted);font-size:12px}.plot text.v{fill:var(--ink)}
+.bar{cursor:pointer}.bar:hover .hit,.bar:focus .hit{fill:var(--stripe)}.bar.on text.t{fill:var(--ink);font-weight:700}.bar:focus{outline:none}
+.tip{position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--axis);border-radius:6px;padding:6px 10px;font-size:13px;white-space:nowrap;box-shadow:0 2px 8px #0002}
+.tip b{display:block;font-size:15px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:760px}
+th{padding:0;border-bottom:1px solid var(--axis);text-align:left}
+th button,th span{display:block;width:100%;border:0;background:none;font-weight:600;padding:9px 12px;text-align:inherit}
+th button{cursor:pointer}
+td{padding:8px 12px;font-variant-numeric:tabular-nums}
+.n{text-align:right}
+tbody tr:nth-child(even){background:var(--stripe)}
+tbody tr.on{background:var(--sel)}tbody tr{cursor:pointer}
+td button{border:0;background:none;font-weight:700;padding:0;cursor:pointer}
+td svg{display:block}
+.up{color:var(--up)}.down{color:var(--down)}
+@media(max-width:800px){.tiles{grid-template-columns:1fr 1fr}.charts{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Stock Market Tracker</h1><p class="muted" id="asof"></p></header>
+<div class="filters">
+  <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
+  <label>Stock<select id="pick"></select></label>
+</div>
+<section class="tiles" id="tiles"></section>
+<section class="charts">
+  <div class="card"><h2 id="priceTitle"></h2><div class="plot" id="price"></div></div>
+  <div class="card"><h2 id="moveTitle"></h2><div class="plot" id="moves"></div></div>
+</section>
+<section class="card">
+  <h2>All stocks</h2>
+  <div class="scroll"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+  <p class="muted" style="margin:12px 0 0">Trend columns show daily closes for the last 365 days, scaled from each stock's lowest close to its highest.</p>
+</section>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const {asOf, stocks} = JSON.parse(document.getElementById('data').textContent);
+const RANGES = [['1M',30],['3M',91],['6M',182],['1Y',365]];
+const COLS = [['ticker','Stock'],['name','Name'],['price','Price',1],['changepct','ChangePct',1],['volume','Volume',1],[null,'1-year trend']];
+const state = {ticker: stocks[0].ticker, range: '1Y', sort: null, desc: false};
+const $ = id => document.getElementById(id);
+const money = v => '$' + v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const millions = v => (v/1e6).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + 'M';
+const change = v => Math.abs(v) < .005 ? '-' : (v > 0 ? '+' : '') + v.toFixed(2) + '%';
+const tone = v => Math.abs(v) < .005 ? '' : v > 0 ? 'up' : 'down';
+const day = (s, o={month:'short',day:'numeric',year:'numeric'}) => new Date(s+'T12:00').toLocaleDateString('en-US',o);
+function el(tag, attrs={}, text){const e=document.createElement(tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(text!=null)e.textContent=text;return e}
+function sv(tag, attrs={}, text){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(text!=null)e.textContent=text;return e}
+function slice(s){
+  const last = new Date(s.dates.at(-1)+'T12:00'), days = RANGES.find(r=>r[0]===state.range)[1];
+  last.setDate(last.getDate()-days);
+  let i = s.dates.findIndex(d => new Date(d+'T12:00') >= last); if(i<0) i=0;
+  const closes = s.closes.slice(i);
+  return {dates: s.dates.slice(i), closes, move: (closes.at(-1)/closes[0]-1)*100};
+}
+function select(t){
+  const from=['moves','rows'].find(id=>$(id).contains(document.activeElement));
+  state.ticker=t;render();
+  if(from)$(from).querySelector(from==='moves'?'.on':'.on button').focus(); // keep keyboard position after redraw
+}
+
+function tiles(s, d){
+  const lo=Math.min(...d.closes), hi=Math.max(...d.closes);
+  $('tiles').replaceChildren(...[
+    ['Price', money(s.price), change(s.changepct)+' since previous close', tone(s.changepct)],
+    ['Change over '+state.range, change(d.move), 'From '+money(d.closes[0]), '', tone(d.move)],
+    ['Highest and lowest close', money(hi), 'Low '+money(lo), ''],
+    ['Volume', millions(s.volume), 'Latest trading day', '']
+  ].map(([label,value,note,c,vc])=>{const t=el('div',{class:'card'});t.append(el('span',{class:'muted'},label),el('b',{class:vc||''},value),el('span',{class:c||'muted'},note));return t}));
+}
+
+function priceChart(s, d){
+  const box=$('price'), W=Math.max(box.clientWidth,280), H=300, L=52,R=12,T=10,B=28;
+  $('priceTitle').textContent = `${s.name}: closing price, ${state.range}`;
+  const lo=Math.min(...d.closes), hi=Math.max(...d.closes), raw=(hi-lo||1)/4, p=10**Math.floor(Math.log10(raw));
+  const step=[1,2,5,10].map(m=>m*p).find(v=>v>=raw), y0=Math.floor(lo/step)*step, y1=Math.ceil(hi/step)*step||1;
+  const n=d.closes.length, x=i=>L+i*(W-L-R)/Math.max(n-1,1), y=v=>T+(y1-v)/((y1-y0)||1)*(H-T-B);
+  const svg=sv('svg',{viewBox:`0 0 ${W} ${H}`,height:H,role:'img',tabindex:0,'aria-label':`${s.name} closing price from ${money(d.closes[0])} to ${money(d.closes.at(-1))}. Use left and right arrow keys to read values.`});
+  for(let v=y0;v<=y1+step/2;v+=step){svg.append(sv('line',{x1:L,x2:W-R,y1:y(v),y2:y(v),stroke:'var(--grid)'}),sv('text',{x:L-8,y:y(v)+4,'text-anchor':'end'},'$'+v.toLocaleString('en-US',{maximumFractionDigits:step<1?2:0})))}
+  const ticks=W<450?3:5;
+  for(let k=0;k<ticks;k++){const i=Math.round(k*(n-1)/(ticks-1));svg.append(sv('text',{x:x(i),y:H-6,'text-anchor':k===0?'start':k===ticks-1?'end':'middle'},day(d.dates[i],state.range==='1Y'?{month:'short',year:'numeric'}:{month:'short',day:'numeric'})))}
+  svg.append(sv('path',{d:d.closes.map((v,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1)).join(''),fill:'none',stroke:'var(--line)','stroke-width':2,'stroke-linejoin':'round'}));
+  const hair=sv('line',{y1:T,y2:H-B,stroke:'var(--axis)',visibility:'hidden'}), dot=sv('circle',{r:5,fill:'var(--line)',stroke:'var(--card)','stroke-width':2,visibility:'hidden'});
+  svg.append(hair,dot);
+  const tip=el('div',{class:'tip',hidden:''}); let at=n-1;
+  const show=i=>{at=Math.max(0,Math.min(n-1,i));const px=x(at),py=y(d.closes[at]);
+    hair.setAttribute('x1',px);hair.setAttribute('x2',px);dot.setAttribute('cx',px);dot.setAttribute('cy',py);
+    hair.setAttribute('visibility','visible');dot.setAttribute('visibility','visible');
+    tip.replaceChildren(el('b',{},money(d.closes[at])),el('span',{class:'muted'},day(d.dates[at])));tip.hidden=false;
+    tip.style.left=(px>W/2?px-tip.offsetWidth-12:px+12)+'px';tip.style.top=Math.max(0,py-54)+'px'};
+  const hide=()=>{tip.hidden=true;hair.setAttribute('visibility','hidden');dot.setAttribute('visibility','hidden')};
+  svg.addEventListener('pointermove',e=>show(Math.round((e.clientX-svg.getBoundingClientRect().left-L)/(W-L-R)*(n-1))));
+  svg.addEventListener('pointerleave',hide);svg.addEventListener('blur',hide);svg.addEventListener('focus',()=>show(at));
+  svg.addEventListener('keydown',e=>{const m={ArrowLeft:-1,ArrowRight:1}[e.key];if(m){e.preventDefault();show(at+m)}});
+  box.replaceChildren(svg,tip);
+}
+
+function moveChart(){
+  const box=$('moves'), W=Math.max(box.clientWidth,260), row=36, L=56, P=64;
+  $('moveTitle').textContent=`Price change, ${state.range}`;
+  const list=stocks.map(s=>({s,m:slice(s).move})).sort((a,b)=>b.m-a.m);
+  const hi=Math.max(0,...list.map(o=>o.m)), lo=Math.min(0,...list.map(o=>o.m));
+  const left=L+(lo<0?P:4), right=W-(hi>0?P:4), x=v=>left+(v-lo)/((hi-lo)||1)*(right-left), H=row*list.length+8;
+  const svg=sv('svg',{viewBox:`0 0 ${W} ${H}`,height:H});
+  list.forEach(({s,m},i)=>{
+    const y=i*row+4, g=sv('g',{class:'bar'+(s.ticker===state.ticker?' on':''),tabindex:0,role:'button','aria-label':`${s.name} ${change(m)}. Show this stock.`});
+    const a=Math.min(x(0),x(m)), w=Math.max(Math.abs(x(m)-x(0)),1), r=Math.min(4,w);
+    const path=m>=0?`M${a} ${y+9}h${w-r}a${r} ${r} 0 0 1 ${r} ${r}v${18-2*r}a${r} ${r} 0 0 1 -${r} ${r}h-${w-r}z`:`M${a+w} ${y+9}h-${w-r}a${r} ${r} 0 0 0 -${r} ${r}v${18-2*r}a${r} ${r} 0 0 0 ${r} ${r}h${w-r}z`;
+    g.append(sv('rect',{class:'hit',x:0,y,width:W,height:row,fill:'transparent'}),sv('text',{class:'t',x:4,y:y+22},s.ticker),
+      sv('path',{d:path,fill:m>=0?'var(--upbar)':'var(--downbar)'}),
+      sv('text',{class:'v',x:m>=0?x(m)+6:x(m)-6,y:y+22,'text-anchor':m>=0?'start':'end'},change(m)));
+    g.addEventListener('click',()=>select(s.ticker));
+    g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(s.ticker)}});
+    svg.append(g)});
+  svg.append(sv('line',{x1:x(0),x2:x(0),y1:4,y2:H-4,stroke:'var(--axis)'}));
+  box.replaceChildren(svg);
+}
+
+function table(){
+  $('head').replaceChildren(...COLS.map(([key,label,num])=>{
+    const on=key&&state.sort===key, th=el('th',{scope:'col',class:num?'n':'','aria-sort':on?(state.desc?'descending':'ascending'):'none'});
+    if(!key){th.append(el('span',{},label));return th}
+    const b=el('button',{},label+(on?(state.desc?' ↓':' ↑'):''));
+    b.onclick=()=>{state.desc=on?!state.desc:!!num;state.sort=key;table()};th.append(b);return th}));
+  const list=[...stocks];
+  if(state.sort)list.sort((a,b)=>{const p=a[state.sort],q=b[state.sort],c=typeof p==='string'?p.localeCompare(q):p-q;return state.desc?-c:c});
+  $('rows').replaceChildren(...list.map(s=>{
+    const tr=el('tr',{class:s.ticker===state.ticker?'on':''}), first=el('td'), trend=el('td');
+    first.append(el('button',{'aria-label':'Show '+s.name},s.ticker));trend.innerHTML=s.spark; // SVG made by stock_tracker.py from numbers only
+    tr.append(first,el('td',{},s.name),el('td',{class:'n'},money(s.price)),el('td',{class:'n '+tone(s.changepct)},change(s.changepct)),el('td',{class:'n'},millions(s.volume)),trend);
+    tr.onclick=()=>select(s.ticker);return tr}));
+}
+
+function render(){
+  const s=stocks.find(o=>o.ticker===state.ticker), d=slice(s);
+  $('pick').value=s.ticker;
+  for(const b of $('ranges').children)b.setAttribute('aria-pressed',b.textContent===state.range);
+  tiles(s,d);priceChart(s,d);moveChart();table();
+}
+$('asof').textContent='Prices as of '+asOf+'. This page is a saved snapshot.';
+$('ranges').append(...RANGES.map(([r])=>{const b=el('button',{type:'button'},r);b.onclick=()=>{state.range=r;render()};return b}));
+$('pick').append(...stocks.map(s=>el('option',{value:s.ticker},`${s.ticker} - ${s.name}`)));
+$('pick').onchange=e=>select(e.target.value);
+let width=0;addEventListener('resize',()=>{if(innerWidth!==width){width=innerWidth;render()}});
+render();
+</script>
+</body>
+</html>
